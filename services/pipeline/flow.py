@@ -16,7 +16,7 @@ from prefect import flow, task
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_squared_error, r2_score
 from sklearn.model_selection import train_test_split
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pipeline_config  # noqa: E402
@@ -62,6 +62,8 @@ def prepare_with_quarantine(raw):
 
 @task(retries=3, retry_delay_seconds=10, persist_result=False)
 def ingest(year, month, limit):
+    if not 1 <= month <= 12 or limit < 100:
+        raise ValueError('Invalid month or row limit')
     url = f'https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_{year}-{month:02d}.parquet'
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'trips.parquet'
@@ -78,8 +80,14 @@ def ingest(year, month, limit):
     engine = create_engine(os.environ['DATABASE_URL'])
     try:
         with engine.begin() as conn:
-            stored = df.assign(source=source)
-            stored.to_sql('training_trips', conn, if_exists='append', index=False, method='multi', chunksize=500)
+            conn.execute(text('CREATE TABLE IF NOT EXISTS ingestion_batches (source VARCHAR(64) PRIMARY KEY)'))
+            exists = conn.execute(text('SELECT source FROM ingestion_batches WHERE source=:source'), {'source': source}).first()
+            if not exists:
+                stored = df.assign(source=source)
+                stored.to_sql('training_trips', conn, if_exists='append', index=False, method='multi', chunksize=500)
+                if len(quarantined):
+                    quarantined.assign(source=source).to_sql('quarantine_trips', conn, if_exists='append', index=False)
+                conn.execute(text('INSERT INTO ingestion_batches VALUES (:source)'), {'source': source})
     finally:
         engine.dispose()
     return df
