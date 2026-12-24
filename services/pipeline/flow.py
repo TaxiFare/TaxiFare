@@ -85,6 +85,11 @@ def ingest(year, month, limit):
     return df
 
 
+def should_promote(candidate_rmse, champion_rmse):
+    """Promote when there is no champion yet, or when the candidate is strictly better."""
+    return champion_rmse is None or candidate_rmse < champion_rmse
+
+
 @task(persist_result=False)
 def train_and_register(current, client, directory):
     engine = create_engine(os.environ['DATABASE_URL'])
@@ -97,15 +102,30 @@ def train_and_register(current, client, directory):
     candidate.fit(X_train, y_train)
     prediction = candidate.predict(X_test)
     rmse = float(mean_squared_error(y_test, prediction) ** .5)
+    # Evaluate both models on the SAME validation data.
+    try:
+        champion = mlflow.sklearn.load_model(f'models:/{MODEL_NAME}@champion')
+        champion_rmse = float(mean_squared_error(y_test, champion.predict(X_test)) ** .5)
+    except mlflow.exceptions.MlflowException as exc:
+        if exc.error_code != 'RESOURCE_DOES_NOT_EXIST' and not ('alias' in str(exc).lower() and 'not found' in str(exc).lower()):
+            raise
+        champion_rmse = None
     info = mlflow.sklearn.log_model(candidate, artifact_path='model', registered_model_name=MODEL_NAME,
                                   signature=mlflow.models.infer_signature(X_train, candidate.predict(X_train)))
     version = info.registered_model_version
-    client.set_registered_model_alias(MODEL_NAME, 'champion', version)
+    promoted = should_promote(rmse, champion_rmse)
     mlflow.log_metrics({'rmse': rmse, 'r2': float(r2_score(y_test, prediction))})
+    mlflow.log_params({'training_rows': len(X_train), 'validation_rows': len(X_test), 'n_estimators': candidate.n_estimators})
     current.to_parquet(Path(directory) / 'training_sample.parquet', index=False)
     mlflow.log_artifact(str(Path(directory) / 'training_sample.parquet'), 'data')
-    mlflow.set_tag('promoted_to_champion', 'True')
-    return {'version': version, 'promoted': True, 'rmse': rmse, 'champion_rmse': None, 'rows': len(data)}
+    # The ingested batch is frozen with the model version it belongs to; its hash makes it verifiable.
+    mlflow.set_tags({'training_sample_sha256': hashlib.sha256((Path(directory) / 'training_sample.parquet').read_bytes()).hexdigest(),
+                     'model_version': str(version)})
+    # Promotion happens only once all artifacts are safely persisted.
+    if promoted:
+        client.set_registered_model_alias(MODEL_NAME, 'champion', version)
+    mlflow.set_tag('promoted_to_champion', str(promoted))
+    return {'version': version, 'promoted': promoted, 'rmse': rmse, 'champion_rmse': champion_rmse, 'rows': len(data)}
 
 
 @flow(name='taxi-training', log_prints=True, persist_result=False)
