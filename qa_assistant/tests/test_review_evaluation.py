@@ -17,7 +17,7 @@ def test_comparison_reports_invalid_citations_and_keeps_both_outputs():
     )]
 
     class Assessor:
-        def assess(self, ticket, spec, *, related_tickets=None, bypass_cache=False, validation_code=None):
+        def assess(self, ticket, spec, *, bypass_cache=False):
             return Assessment(
                 summary="Review",
                 findings=[Finding(

@@ -22,16 +22,10 @@ certifi==2026.7.22
     #   httpx
     #   langchain-openai
     #   requests
-cffi==2.1.1 ; platform_python_implementation != 'PyPy'
-    # via
-    #   cryptography
-    #   pynacl
 charset-normalizer==3.5.1
     # via requests
 click==8.5.0
     # via uvicorn
-cryptography==51.0.1
-    # via pyjwt
 distro==1.9.0
     # via
     #   groq
@@ -115,8 +109,6 @@ packaging==26.3
     #   langchain-core
     #   langsmith
 prometheus-client==0.26.0
-pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
-    # via cffi
 pydantic==2.13.5
     # via
     #   camel-converter
@@ -129,11 +121,7 @@ pydantic==2.13.5
     #   openai
 pydantic-core==2.46.5
     # via pydantic
-pygithub==2.11.0
 pyjwt==2.14.0
-    # via pygithub
-pynacl==1.6.2
-    # via pygithub
 python-dotenv==1.2.3
 python-multipart==0.0.32
 pyyaml==6.0.3
@@ -145,7 +133,6 @@ requests==2.34.2
     # via
     #   langsmith
     #   meilisearch
-    #   pygithub
     #   requests-toolbelt
     #   tiktoken
 requests-toolbelt==1.0.0
@@ -184,9 +171,7 @@ typing-inspection==0.4.4
     #   fastapi
     #   pydantic
 urllib3==2.8.0
-    # via
-    #   pygithub
-    #   requests
+    # via requests
 uuid-utils==0.17.1
     # via
     #   langchain-core

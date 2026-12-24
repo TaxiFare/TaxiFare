@@ -1,7 +1,6 @@
 MIGRATION_REPORT*
 
 .env
-*.pem
 
 __pycache__
 

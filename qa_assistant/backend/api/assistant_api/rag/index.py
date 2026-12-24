@@ -37,8 +37,6 @@ class SearchIndex(Protocol):
 
     def mark_deleted(self, source: str) -> int: ...
 
-    def delete_ticket_source(self, source: str) -> int: ...
-
     def sources(self, kinds: Iterable[ChunkKind]) -> set[str]:
         """Sources that still have chunks that are not deleted."""
         ...
@@ -116,15 +114,6 @@ class MemoryIndex:
 
     def mark_deleted(self, source: str) -> int:
         return self._flag(source, None, deleted=True)
-
-    def delete_ticket_source(self, source: str) -> int:
-        keys = [
-            key for key, chunk in self._chunks.items()
-            if chunk.source == source and chunk.kind in (ChunkKind.STORY, ChunkKind.CRITERION)
-        ]
-        for key in keys:
-            del self._chunks[key]
-        return len(keys)
 
     def sources(self, kinds: Iterable[ChunkKind]) -> set[str]:
         wanted = set(kinds)
@@ -283,15 +272,6 @@ class MeilisearchIndex:
     def mark_deleted(self, source: str) -> int:
         ids = self._ids(f"source = {quote(source)} AND deleted = false")
         self._flag(ids, deleted=True)
-        return len(ids)
-
-    def delete_ticket_source(self, source: str) -> int:
-        ids = self._ids(
-            f"source = {quote(source)} AND (kind = {quote(ChunkKind.STORY.value)} "
-            f"OR kind = {quote(ChunkKind.CRITERION.value)})"
-        )
-        for start in range(0, len(ids), self.BATCH):
-            self._wait(self._index.delete_documents(ids[start:start + self.BATCH]))
         return len(ids)
 
     def sources(self, kinds: Iterable[ChunkKind]) -> set[str]:

@@ -35,7 +35,6 @@ class Chunk(BaseModel):
     end_line: int | None = None
     text: str
     ticket_id: str | None = None
-    issue_url: str | None = None
     criterion_id: str | None = None
     module: str | None = None
     priority: str | None = None

@@ -1,0 +1,79 @@
+# Example only: an administrator must configure required reviewers for the
+# tailscale-api-approval environment before this workflow is enabled.
+# Without that protection, the job runs immediately. Private repositories
+# require a plan that supports required reviewers.
+name: TailScale connection test (environment approval)
+
+on:
+  pull_request:
+    branches:
+      - main
+
+concurrency:
+  group: tailscale-approval-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  api-tests:
+    runs-on: ubuntu-latest
+    environment: tailscale-api-approval
+
+    env:
+      API_HOST_OWNER: ${{ github.actor == 'serhatgemici' && 'serhat' || github.actor == 'salarhp' && 'salar' || 'unsupported' }}
+      TS_HOST: ${{ secrets[format('{0}_TS_HOST', github.actor == 'serhatgemici' && 'SERHAT' || github.actor == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
+      TS_OAUTH_CLIENT_ID: ${{ secrets[format('{0}_TS_OAUTH_CLIENT_ID', github.actor == 'serhatgemici' && 'SERHAT' || github.actor == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
+      TS_OAUTH_SECRET: ${{ secrets[format('{0}_TS_OAUTH_SECRET', github.actor == 'serhatgemici' && 'SERHAT' || github.actor == 'salarhp' && 'SALAR' || 'UNSUPPORTED')] }}
+      AUTH_PORT: "8001"
+      ASSISTANT_PORT: "8000"
+      TEST_USERNAME: default123
+
+    steps:
+      - name: Validate selected API host owner
+        run: |
+          if [ "$API_HOST_OWNER" = "unsupported" ] ||
+             [ -z "$TS_HOST" ] || [ -z "$TS_OAUTH_CLIENT_ID" ] || [ -z "$TS_OAUTH_SECRET" ]; then
+            echo "Unsupported actor or missing Tailscale/API secrets: ${GITHUB_ACTOR}"
+            exit 1
+          fi
+
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ env.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ env.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Log in to Auth API
+        env:
+          TEST_PASSWORD: ${{ secrets.CAPSTONE_TEST_PASSWORD }}
+        run: |
+          RESPONSE=$(curl --fail-with-body \
+            -X POST \
+            -H "Content-Type: application/json" \
+            -d "{\"username\": \"${TEST_USERNAME}\", \"password\": \"${TEST_PASSWORD}\"}" \
+            "http://${TS_HOST}:${AUTH_PORT}/login")
+          TOKEN=$(echo "$RESPONSE" | jq -r '.access_token // .token')
+          echo "::add-mask::$TOKEN"
+          if [ -z "$TOKEN" ] || [ "$TOKEN" = "null" ]; then
+            echo "Login response did not contain a token."
+            exit 1
+          fi
+          echo "API_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+
+      - name: Verify bearer token
+        run: |
+          curl --fail-with-body \
+            -H "Authorization: Bearer ${API_TOKEN}" \
+            "http://${TS_HOST}:${AUTH_PORT}/verify"
+
+      - name: Analyze code with Assistant API
+        env:
+          CODE_TO_ANALYZE: |
+            def add(a, b):
+                return a + b
+        run: |
+          jq -n --arg code "$CODE_TO_ANALYZE" --arg session_id "$TEST_USERNAME" \
+            '{code: $code, session_id: $session_id}' > payload.json
+          curl --fail-with-body -X POST -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${API_TOKEN}" --data-binary @payload.json \
+            "http://${TS_HOST}:${ASSISTANT_PORT}/analyze"

@@ -34,7 +34,6 @@ assistant = [
     "redis==8.2.0",
     "requests==2.34.2",
     "uvicorn==0.53.0",
-    "pygithub==2.11.0",
 ]
 streamlit = [
     "requests==2.34.2",

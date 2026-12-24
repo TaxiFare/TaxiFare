@@ -18,60 +18,6 @@ CREATE TABLE IF NOT EXISTS reviews (
     updated_at TEXT NOT NULL,
     UNIQUE (requested_by, idempotency_key)
 );
-CREATE TABLE IF NOT EXISTS github_review_jobs (
-    delivery_id TEXT PRIMARY KEY,
-    item_id TEXT NOT NULL,
-    issue_id TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('pending', 'processing', 'completed', 'failed')),
-    ticket TEXT,
-    issue_number INTEGER,
-    review_id TEXT,
-    error_type TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS github_review_ticket_validations (
-    delivery_id TEXT PRIMARY KEY REFERENCES github_review_jobs (delivery_id),
-    version INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS github_review_comments (
-    review_id TEXT PRIMARY KEY REFERENCES reviews (id),
-    delivery_id TEXT NOT NULL REFERENCES github_review_jobs (delivery_id),
-    state TEXT NOT NULL CHECK (state IN ('pending', 'preparing', 'posting', 'posted', 'failed', 'uncertain')),
-    comment_url TEXT,
-    error_type TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS github_format_comments (
-    delivery_id TEXT PRIMARY KEY REFERENCES github_review_jobs (delivery_id),
-    issue_number INTEGER NOT NULL,
-    reason TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('pending', 'preparing', 'posting', 'posted', 'failed', 'uncertain', 'skipped')),
-    comment_url TEXT,
-    error_type TEXT,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS github_review_updates (
-    delivery_id TEXT PRIMARY KEY REFERENCES github_review_jobs (delivery_id),
-    label TEXT NOT NULL CHECK (label IN ('Needs Answers', 'AI Approved', 'Review Error')),
-    state TEXT NOT NULL CHECK (state IN ('pending', 'processing', 'applied', 'failed', 'skipped')),
-    error_type TEXT,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS github_done_sync (
-    id INTEGER PRIMARY KEY CHECK (id = 1),
-    requested INTEGER NOT NULL,
-    completed INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS github_done_format_warnings (
-    issue_id TEXT NOT NULL,
-    content_hash TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('posting', 'posted', 'uncertain')),
-    updated_at TEXT NOT NULL,
-    PRIMARY KEY (issue_id, content_hash)
-);
 CREATE TABLE IF NOT EXISTS review_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     review_id TEXT NOT NULL REFERENCES reviews (id),

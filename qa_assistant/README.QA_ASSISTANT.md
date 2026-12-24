@@ -195,330 +195,6 @@ regenerate them with `make requirements` after changing dependencies.
 Checkpoints created before the backend migration may contain old schema paths
 and are not supported by the new layout.
 
-### GitHub Projects webhook
-
-The assistant accepts `POST /github/webhook` for an organization-level
-GitHub Projects item event. Set `GITHUB_WEBHOOK_SECRET` to a long random secret
-and `GITHUB_PROJECT_STATUS_FIELD_ID` to the node ID of that project's Status
-field in `qa_assistant/.env`, then rebuild the assistant container. Both are
-required; without them the endpoint responds with 503. The field ID identifies
-one project's field, not a status option ID. Configure the GitHub App described
-below to fetch issues for matching status changes.
-
-```bash
-docker compose up -d --build --no-deps assistant
-docker compose logs -f assistant
-```
-
-To find the field ID, use GitHub's GraphQL API with permission to read the
-organization's project. Replace the organization and project number:
-
-```graphql
-query {
-  organization(login: "ORG") {
-    projectV2(number: 1) {
-      fields(first: 100) {
-        nodes {
-          ... on ProjectV2SingleSelectField { id name }
-        }
-      }
-    }
-  }
-}
-```
-
-In the organization's webhook settings, choose the Projects v2 item event,
-`application/json`, the same secret, and an HTTPS URL reachable by GitHub,
-such as `https://example.com/github/webhook`. Localhost alone is not reachable
-from GitHub. Automatic review status updates require organization **Projects:
-Read and write** permission. See [GitHub's webhook event documentation](https://docs.github.com/en/webhooks/webhook-events-and-payloads#projects_v2_item).
-
-For local development with Tailscale Funnel enabled on the tailnet, expose only
-the webhook path (Tailscale strips the mount path before proxying):
-
-```bash
-tailscale funnel --bg --set-path=/github/webhook http://127.0.0.1:8000/github/webhook
-tailscale funnel status
-```
-
-Use the HTTPS URL shown by `tailscale funnel status`, followed by
-`/github/webhook`. The machine must remain online and connected to Tailscale.
-The background configuration persists until disabled:
-
-```bash
-tailscale funnel --https=443 --set-path=/github/webhook off
-```
-
-Funnel's path restriction does not change the Docker port's existing network
-exposure.
-
-The endpoint verifies the signature and, when an issue's configured Status
-field changes, reads the issue using the GitHub App. It logs the project, item,
-issue, and field IDs plus the issue's repository and number, but not its title
-or body by default. When provided, `status_change` contains the old (`from`)
-and new (`to`) status option IDs and names from the webhook. A `null` value
-means the option was unset; an absent key means the value was not provided,
-and is logged as a warning rather than guessed. These are the values at the
-time of the event, not a fresh query of the board; a delayed or redelivered
-event may not reflect the current status. A `Draft` to `Backlog` change is
-logged as a review transition match. Automatic review is disabled by default;
-automatic comments require separate opt-in.
-
-For temporary diagnostics, the entire fetched issue can be logged by starting
-the assistant with `LOG_GITHUB_ISSUE_DETAILS=true`:
-
-```bash
-LOG_GITHUB_ISSUE_DETAILS=true docker compose up -d --build --no-deps assistant
-docker compose logs -f assistant
-```
-
-The `GitHub issue details` log contains the node ID, number, title, body, URL,
-open/closed state, and repository name. This is the adapter's current result,
-not every field available from GitHub. The title and body may contain sensitive
-information. To disable detail logging, unset the flag (including in `.env`
-if configured there) and recreate the assistant:
-
-```bash
-docker compose up -d --force-recreate --no-deps assistant
-```
-
-Disabling it stops future detailed logs; existing logs remain in Docker.
-
-When automatic review is disabled, or for other status changes, this POC waits
-for the GitHub API lookup before responding. If configuration or lookup fails,
-the endpoint responds with 503. GitHub marks a delivery as failed if the
-response takes longer than 10 seconds, and does not automatically retry failed
-deliveries; use the webhook's **Recent Deliveries** page to redeliver.
-GitHub announced
-[previous and current field values in project item webhooks](https://github.com/orgs/community/discussions/129854);
-values missing from a delivery cannot be inferred.
-
-#### Automatic GitHub issue reviews
-
-After enabling the model-assisted review prerequisites described below, set
-`GITHUB_REVIEW_ENABLED=true` in `.env` and rebuild the assistant. For matching
-`Draft` to `Backlog` changes on an existing GitHub Issue, the webhook persists
-the delivery to the workflow SQLite database and responds without waiting for
-GitHub or the model. A background worker fetches and reviews the issue; the
-result is available with the other reviews. GitHub draft issues (`DraftIssue`)
-are not included.
-
-The GitHub App needs organization **Projects: Read and write** and repository
-**Issues: Read and write**. The project Status field must have a `Draft` option.
-The repository must have the workflow labels `Not Started`, `Reviewing`,
-`Needs Answers`, `Answers Provided`, `AI Approved`, `Review Error`,
-`Human Approved`, and `Test Cases Written`. Other issue labels are preserved.
-
-- A valid ticket gets `Reviewing` before review processing starts.
-- When a review contains model or rule-based questions, `Needs Answers` and
-  Project status `Draft` are applied after the review comment is posted.
-  Disabled, failed, or uncertain comments do not trigger this update.
-- A review without questions gets `AI Approved` without changing Project status.
-  AI approval does not replace human review.
-- A blocked or technically failed review gets `Review Error` and moves to `Draft`.
-
-The assistant sets `Draft` even if someone changes the status during review.
-Updates are persisted; an update is skipped if a newer review delivery for the
-issue exists. Label and status changes are separate requests, so failures can
-leave a partial update. Failed updates are logged and can be retried without
-re-running the model after correcting the cause:
-
-```bash
-docker compose exec -T assistant python -c \
-  'import sys; from backend.api.assistant_api.workflow.github_reviews import get_github_review_queue; print(get_github_review_queue().retry_update(sys.argv[1]))' \
-  '<delivery-id>'
-```
-
-Failures before `Reviewing` is set prevent the review from starting; redeliver
-the failed webhook after fixing the cause. Invalid ticket formats use the
-existing format-reminder flow and are not labelled as model reviews.
-
-```bash
-docker compose up -d --build --no-deps assistant
-docker compose logs -f assistant
-```
-
-Issue titles must start with `TX-<number>:`. The body must contain nonempty
-`### Story` and `### Reference` sections and a `### Acceptance criteria`
-section with at least one valid checkbox criterion. For example:
-
-```markdown
-### Story
-As a client, I want clear validation errors.
-
-### Acceptance criteria
-- [ ] AC-101-1: Invalid inputs return a validation error.
-
-### Reference
-- [§5.1 Specification](https://example.com/functional-spec)
-```
-
-The body may begin with a matching `## TX-<number>: ...` heading. Required
-headings must not be repeated; malformed or duplicate criteria are rejected.
-Reference must include at least one `§` section number and an HTTP(S) URL with a
-fully qualified host. Replace the example URL with the actual specification
-URL. The format check validates the URL's syntax, not whether the link exists
-or is accessible. Module and priority are not provided by this template.
-
-The format is checked before review services are initialized: an invalid
-ticket does not trigger a model or retrieval call or consume model tokens. The
-job is marked failed and a format-reminder comment is queued. To post that
-comment, enable `GITHUB_REVIEW_COMMENT_ENABLED` as described below. Once the
-ticket is fixed, move it from Draft to Backlog again, or redeliver the failed
-webhook; editing the issue alone does not request a new review.
-
-The worker fetches the issue when it processes the job, so edits between the
-event and the fetch can affect the review. The parsed ticket snapshot and
-delivery ID are stored in the workflow database and reused after a restart.
-Treat the database as containing issue text; existing review reports can also
-contain this text. The configured model provider and, if enabled, LangSmith
-receive the review inputs as described below.
-
-Repeated delivery IDs do not create another review. Interrupted work is
-resumed, though a model call interrupted by a crash may be repeated. A failed
-lookup or invalid template is logged as a failed job; after fixing the issue,
-redeliver the same webhook to retry it. A review reported as `blocked` is
-stored as a completed job with a blocked review; a new transition is needed to
-request another review. The worker uses a file lock next to the SQLite database
-and requires a Unix-like runtime (including the provided Linux container).
-Keep the workflow database on a persistent volume and use one shared filesystem
-for processes sharing that database.
-
-#### GitHub review comments
-
-Set `GITHUB_REVIEW_COMMENT_ENABLED=true` in `.env` and recreate the assistant
-to post future model assessments and invalid-format reminders as comments on
-their GitHub issues. The GitHub App needs **Issues: Read and write** permission.
-Review comments include the
-assessment summary, findings, clarification questions, review notes and available
-specification references; they are marked as AI-generated drafts requiring
-human review. Blocked reviews are not posted. Disabling the flag stops pending
-comments from being sent; reenabling it resumes them. Before posting a format
-reminder, the worker checks the issue again and skips the comment if the format
-has already been fixed.
-
-Review and comment jobs are saved separately. Repeated deliveries do not post
-duplicate comments. If the process stops during a comment request or GitHub
-returns an ambiguous error, the comment state becomes `uncertain` and is
-**not** retried automatically: check the issue before any manual retry. Failures
-before posting are marked `failed`; redeliver the webhook to requeue a failed
-format reminder. Existing
-reviews are not automatically backfilled when the flag is enabled; queue a
-specific completed review by its webhook delivery ID:
-
-```bash
-docker compose exec -T assistant python -c \
-  'import sys; from backend.api.assistant_api.workflow.github_reviews import get_github_review_queue; print(get_github_review_queue().enqueue_comment(sys.argv[1]))' \
-  '<delivery-id>'
-```
-
-The command does not retry `uncertain` or `posted` comments. Review inputs and
-outputs may contain sensitive information; GitHub comments are visible to
-everyone who can read the issue.
-
-### GitHub issue adapter
-
-`backend/adapters/github/issues.py` can read an issue using the webhook's
-`projects_v2_item.content_node_id` and explicitly post comments. It authenticates
-as a GitHub App installation with [PyGithub](https://pygithub.readthedocs.io/en/latest/examples/Authentication.html),
-which obtains and refreshes installation tokens.
-
-#### Register and install the GitHub App
-
-The existing organization webhook continues receiving project events separately;
-do not disable it. The adapter uses the App to read issues received through
-that webhook.
-
-1. In GitHub, open **Your organizations** > your organization > **Settings** >
-   **Developer settings** > **GitHub Apps** > **New GitHub App**. You need
-   permission to register an app for that organization.
-2. Fill in the registration form:
-   - **GitHub App name:** choose a unique name, such as `taxifare-qa-assistant`.
-   - **Homepage URL:** use the project repository URL, for example
-     `https://github.com/TaxiFare/TaxiFare`.
-   - **Redirect URI:** leave empty. Leave wildcard matching, **Request user
-     authorization (OAuth) during installation**, and **Enable Device Flow**
-     disabled. Leave **Expire user authorization tokens** at its default;
-     user tokens are not used.
-   - **Setup URL:** leave empty; leave **Redirect on update** disabled.
-   - **Webhook:** deselect **Active**. Leave the app webhook URL and secret
-     empty; the existing organization webhook remains active.
-   - **Repository permissions:** set **Issues** to **Read and write**. Set
-     organization **Projects** to **Read and write** for review status updates.
-     **Metadata** remains at GitHub's required read-only setting. Leave
-     other repository, organization, account, and enterprise permissions at
-     **No access** unless needed for another purpose.
-   - **Subscribe to events:** do not select additional events.
-   - **Where can this GitHub App be installed?** Select **Only on this account**.
-3. Click **Create GitHub App**. Record its **Client ID** from the app settings;
-   this is not the numeric App ID or a client secret.
-4. On the app's settings page, choose **Install App** > **Install** next to
-   the organization. Select **Only select repositories**, choose the
-   repositories containing the issues, and confirm **Install**. An
-   organization administrator may need to approve installation.
-5. Open the installed app's **Configure** page. The number at the end of the
-   installation settings URL, such as `/settings/installations/123456`, is
-   the **installation ID**. It is not the App ID or client ID.
-6. In the app settings, open **Credentials** > **Key pairs** > **New key**
-   (or **Private keys** > **Generate a private key** in the older UI).
-   GitHub downloads a PEM file. Open it locally in a text editor; do not paste
-   its contents into chat or commit it.
-
-#### Configure the assistant
-
-In `qa_assistant/.env`, add the client ID, installation ID, and the complete
-contents of the downloaded PEM file:
-
-```dotenv
-GITHUB_APP_CLIENT_ID="your-client-id"
-GITHUB_APP_INSTALLATION_ID="123456"
-GITHUB_APP_PRIVATE_KEY='-----BEGIN RSA PRIVATE KEY-----
-paste all original key lines here
------END RSA PRIVATE KEY-----'
-```
-
-Replace the example key with the exact downloaded content, including its
-original header, footer, and line breaks. Keep the single quotes around the
-entire multiline value. Alternatively, a double-quoted single-line value may
-use `\n` between key lines. Do not share or log the key or tokens. `.env` is
-Git-ignored, but environment variables can still be exposed through container
-inspection and diagnostics. Keep or remove the downloaded PEM securely according
-to your key-management needs; the running adapter reads the environment value,
-not the file.
-
-From `qa_assistant/`, rebuild and recreate the assistant to apply the settings:
-
-```bash
-docker compose up -d --build --no-deps assistant
-```
-
-Rebuilding does not verify the GitHub App credentials. A real lookup can be
-tested by calling the adapter for an accessible issue, as shown below, or by
-changing an issue's configured Status field on the project board.
-
-```python
-from dotenv import load_dotenv
-from backend.adapters.github.issues import GitHubIssueAdapter
-
-load_dotenv()
-adapter = GitHubIssueAdapter.from_env()
-issue_node_id = "<issue node ID from webhook>"
-try:
-    issue = adapter.get_by_node_id(issue_node_id)
-    # Explicitly call adapter.create_comment(issue, body) to post a comment.
-finally:
-    adapter.close()
-```
-
-The result includes the node ID, number, title, body, URL, issue state, and
-repository `name_with_owner`. The issue state (`OPEN` or `CLOSED`) is distinct
-from the project board's Status field. Lookup errors raise `GitHubIssueError`.
-`create_comment` returns the comment URL and is not retried automatically; if
-a network error occurs, check the issue before retrying to avoid duplicate
-comments. The webhook uses the adapter for matching status changes but does not
-invoke the review workflow or post comments. Creating an adapter does not make
-a GitHub API request or post a comment.
-
 ### Shared backend clients
 
 Use the factories in `backend/api/assistant_api/core/clients.py` when adding
@@ -587,9 +263,7 @@ run `make rag-up` and `make ingest`, then rebuild and restart the assistant
 and UI (`docker compose up -d --build assistant streamlit`) to enable
 model-assisted review.
 The model reviews the ticket title, story and acceptance criteria against retrieved
-specification excerpts and, when available, relevant completed GitHub tickets.
-Completed tickets are historical context, not authoritative requirements; only
-specification passages can support a cited contradiction. It reports possible ambiguity, missing information and
+specification excerpts. It reports possible ambiguity, missing information and
 contradictions as findings with clarification questions; cited spec passages
 are shown with their provenance. Test code is not sent to the model, and no
 test cases or coverage judgments are generated. LangSmith callbacks may also
@@ -598,12 +272,6 @@ does not prove a ticket is correct or complete, especially when specification
 context is missing. Model errors block the review. Re-run `make ingest` after
 source changes. Rule-based ambiguity detection uses a short phrase list; an
 unflagged criterion is not necessarily clear.
-
-The model receives explicit zero-based specification passage indices. Invalid
-criterion or specification references are rejected rather than silently
-discarded; the worker retries once with a validation reason and bypasses the
-proxy cache. A second invalid response blocks the review. Both attempts can
-consume model tokens. Logs contain validation codes, not model output.
 
 For an exploratory local-model comparison of the actual live retrieval context
 and the complete specification, start Meilisearch and ingest the current data,
@@ -767,7 +435,7 @@ when a source could not be read.
 | Source | Chunk | Version |
 | --- | --- | --- |
 | `docs/FUNCTIONAL_SPEC.md` | one per numbered section, its own text only | revision number from the document store |
-| GitHub Project `Done` issues | one per ticket and one per criterion; issue comments are excluded | hash of issue content |
+| `tickets.csv` | one per ticket and one per criterion, wording unchanged | hash of the file |
 | `tests/*.py` | one per test, fixture and helper, decorators included | hash of the file; the checkout commit is stored as `sha` |
 
 Rules the ingestion follows:
@@ -778,28 +446,10 @@ Rules the ingestion follows:
 - An edited source adds new chunks and flags the older ones as not current;
   a deleted document or a removed test file is flagged as deleted. Search
   returns only current, not deleted chunks.
-- `tickets.csv` and `user_stories.md` are not indexed. The CSV remains available
-  for the simulated ticket catalogue and retrieval evaluation.
-- Ticket spec sections are stored for display but are not searchable.
-
-For ingestion alone, the configured GitHub App needs organization **Projects:
-Read-only** and repository **Issues: Read and write** permissions. Automatic
-review status updates need **Projects: Read and write**. Set
-`GITHUB_PROJECT_STATUS_FIELD_ID` to the Project's Status field ID and enable
-`RAG_ENABLED`. On assistant startup, each matching status webhook, and hourly,
-the worker lists the Project's non-archived `Done` issues and synchronizes their
-ticket and criterion chunks. `make ingest` also performs this synchronization
-when the status field is configured; otherwise it reports that it was skipped.
-The Project field identifies the Project; no issue comments are indexed.
-
-Only issues matching the required ticket template are indexed. An invalid Done
-issue is excluded and, when `GITHUB_REVIEW_COMMENT_ENABLED=true`, receives a
-format reminder. Each unchanged invalid issue is warned at most once; an
-ambiguous comment delivery is not retried automatically. After correction it
-is reconsidered on the next sync. A full Project listing must succeed before
-old CSV ticket chunks are deleted. If an issue leaves Done or is removed from
-the Project, its ticket chunks are excluded from search. Spec and test chunks
-are not deleted by the GitHub synchronization.
+- The spec sections named by a ticket (the `spec_sections` column of
+  `tickets.csv`) are stored for display but are not searchable, so a retrieval
+  evaluation cannot rank on them. `user_stories.md` is not read by the
+  ingestion.
 
 To attach candidate passages to review reports, set `RAG_ENABLED=true` in `.env`
 (this requires `MEILI_URL` and `MEILI_KEY`) and recreate the assistant. Each
@@ -809,13 +459,8 @@ the criterion wording and are **candidates, not evidence**: coverage
 is still reported as `uncertain` until the assertions are inspected. If the
 search service is unreachable, the review continues and a note says so.
 Search results are not restricted to the sections named by the ticket: a
-referenced section can itself refer to another section. If a ticket names no
-sections, specification retrieval is skipped.
-
-Model-assisted reviews also retrieve up to three relevant Done tickets, excluding
-the ticket being reviewed. These are sent as historical context, and their
-issue links appear in the report and GitHub review comment. They are not spec
-citations and do not by themselves establish correctness or test coverage.
+referenced section can itself refer to another section. Tickets naming no
+sections can therefore also receive passages, which may be irrelevant.
 
 #### Experimental TEI hybrid retrieval
 

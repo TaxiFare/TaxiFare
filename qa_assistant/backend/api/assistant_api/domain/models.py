@@ -104,14 +104,6 @@ class RetrievedPassage(BaseModel):
     score: float | None = None
 
 
-class RelatedDoneTicket(BaseModel):
-    ticket_id: str
-    issue_url: str
-    content_hash: str
-    excerpt: str
-    truncated: bool = False
-
-
 class CriterionResult(BaseModel):
     criterion_id: str
     text: str
@@ -178,7 +170,6 @@ class Report(BaseModel):
     summary: str
     criteria: list[CriterionResult] = Field(default_factory=list)
     ticket_assessment: TicketAssessment | None = None
-    related_done_tickets: list[RelatedDoneTicket] = Field(default_factory=list)
     citations: list[SpecCitation] = Field(default_factory=list)
     scope: InspectedScope = Field(default_factory=InspectedScope)
     notes: list[str] = Field(default_factory=list)
