@@ -1,4 +1,4 @@
-name: Demo tests
+name: TaxiFare tests
 on: [push, pull_request]
 jobs:
   test:
@@ -8,9 +8,12 @@ jobs:
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.9.5"
-      - run: uv sync --frozen --all-groups
-      - run: uv run --no-sync pytest -q tests --cov --cov-report=term
-      - run: cp .env.example .env && docker compose config --quiet
+      - name: Install TaxiFare dependencies
+        run: uv sync --frozen --all-groups
+      - name: Run TaxiFare tests, including generated tests
+        run: uv run --no-sync pytest -q tests --cov --cov-report=term
+      - name: Validate TaxiFare Compose configuration
+        run: cp .env.example .env && docker compose config --quiet
 
   assistant-test:
     runs-on: ubuntu-latest
